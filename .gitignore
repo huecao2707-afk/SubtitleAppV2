@@ -1,0 +1,50 @@
+# Môi trường ảo (Virtual Environments)
+venv/
+.venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# Python cache và các file biên dịch
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Cấu hình của các IDE / Text Editor (VS Code, PyCharm, v.v.)
+.vscode/
+.idea/
+*.swp
+*.swo
+.project
+.pydevproject
+
+# Cache của các thư viện AI & Tải mô hình (Hugging Face, Whisper, v.v.)
+.cache/
+.huggingface/
+models/
+weights/
+checkpoints/
+
+# File cấu hình môi trường chứa thông tin nhạy cảm (API Keys, Database credentials)
+.env
+*.env
+
+# File hệ điều hành tạo ra tự động
+.DS_Store
+Thumbs.db
+
+# Các file output
+/output
+
+# Các file vocal
+/vocal
+
+# Thư viện ffmpeg
+/ffmpeg_lib
+
