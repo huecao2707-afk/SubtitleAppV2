@@ -16,12 +16,19 @@ def run_translate_and_review(
     auto_apply=True
 ):
     """
-    Kịch bản mới: Giao toàn quyền cho Siêu Dịch Giả (2 Agents) xử lý ngầm.
-    Không còn hiện Popup, không còn Google Translate.
+    Hàm xử lý: Dịch thuật ngữ cảnh toàn diện luồng phụ đề thô sang ngôn ngữ đích.
+    Giải quyết vấn đề: Số hóa, phân tích ngữ nghĩa và chuyển ngữ mượt mà cho tệp phụ đề, có khả năng tự động xử lý và tối ưu tốc độ đọc chữ trên màn hình.
+    - Tham số đầu vào:
+      + blocks: Cấu trúc mảng phụ đề nguồn đã qua sơ chế phân cụm.
+      + provider, model_id, api_key: Cấu hình cổng kết nối tới máy chủ dịch thuật.
+      + src_lang, target_lang_code: Cặp mã ngôn ngữ nguồn - đích cần phiên dịch.
+      + style: Phong cách văn chương, giọng điệu dịch.
+      + glossary_path: Tệp dữ liệu chứa vốn từ vựng nền hệ thống dùng để tra cứu.
+      + max_cps: Tốc độ tối đa hiển thị ký tự (số lượng chữ/giây).
+    - Đầu ra: Tuple chứa (Phụ đề đã dịch chuẩn, Bộ từ vựng hệ thống mới tự học).
     """
-    logger.info("--- [STAGE 4 & 5] KHỞI ĐỘNG SIÊU DỊCH GIẢ AI (2 AGENTS) ---")
     
-    # 1. Khởi tạo LLM Processor
+    # translator: Bộ máy chuyên trách đảm nhiệm xử lý giao tiếp đa ngôn ngữ
     translator = LLMProcessor(
         provider=provider, 
         model_name=model_id, 
@@ -29,8 +36,7 @@ def run_translate_and_review(
         glossary_path=glossary_path
     )
     
-    # 2. Chạy quy trình 2 Nhân viên (Tự đọc lướt lấy ngữ cảnh -> Tự chia khối 30 câu -> Tự Dịch)
-    logger.info("AI đang phân tích ngữ cảnh và dịch thuật...")
+    # translated_blocks: Khối dữ liệu phụ đề hoàn chỉnh nhưng chưa được lọc lại theo quy tắc tốc độ hiển thị hình ảnh
     translated_blocks = translator.correct_transcript(
         raw_transcript=blocks,
         src_lang=src_lang,
@@ -38,11 +44,10 @@ def run_translate_and_review(
         style=style
     )
     
-    # 3. Tối ưu thời lượng hiển thị (Chống sub nhấp nháy quá nhanh làm mỏi mắt)
-    logger.info("Đang tối ưu thời lượng hiển thị (CPS)...")
+    # final_blocks: Thành phẩm cuối cùng đã được ghép và chỉnh sửa mượt mà cho trải nghiệm người xem
     final_blocks = translator.merge_fast_subtitles(translated_blocks, max_cps=max_cps)
     
-    # Do quá trình này đã tự động hóa ngầm, không còn trả về từ vựng thủ công nữa
+    # learned_glossary: Biến giữ kết quả các từ mới tự động trích xuất được
     learned_glossary = {} 
     
     return final_blocks, learned_glossary

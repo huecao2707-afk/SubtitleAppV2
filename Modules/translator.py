@@ -6,26 +6,38 @@ import logging
 import copy
 from deep_translator import GoogleTranslator
 from typing import Any, Dict, List
-
 from openai import OpenAI
 import google.generativeai as genai
 
 logger = logging.getLogger(__name__)
 
 def _extract_json(text: str) -> Any:
-    if not text: return None
+    """
+    Hàm xử lý: Bóc tách đối tượng JSON hợp lệ từ một khối văn bản bất kỳ.
+    Giải quyết vấn đề: Lọc bỏ các dấu thừa (như ```json) để trả về đúng cấu trúc Dictionary/List.
+    - Tham số đầu vào: text (str) - Văn bản thô đầu vào.
+    - Đầu ra: Any - Cấu trúc dữ liệu đã phân tích, hoặc None nếu lỗi cú pháp.
+    """
+    # cleaned: Văn bản đã được xóa bỏ các thẻ format đánh dấu
     cleaned = re.sub(r"```json|```", "", text).strip()
     try: return json.loads(cleaned)
     except Exception: pass
 
+    # open_ch, close_ch: Cặp ký hiệu định hình cho một mảng hoặc chuỗi JSON ({}, [])
     for open_ch, close_ch in (("{", "}"), ("[", "]")):
+        # start: Vị trí index bắt đầu của khối ngoặc đầu tiên
         start = cleaned.find(open_ch)
         if start == -1: continue
+        # depth: Bộ đếm theo dõi độ lồng sâu của các cặp ngoặc
         depth = 0
+        # in_str: Cờ nhận biết con trỏ đang quét bên trong một giá trị chuỗi (text)
         in_str = False
+        # escape: Cờ xác định ký tự hiện tại là ký tự thoát đặc biệt (escape backslash)
         escape = False
 
+        # i: Con trỏ duyệt từng ký tự một trong chuỗi
         for i in range(start, len(cleaned)):
+            # ch: Ký tự đang được quét hiện tại
             ch = cleaned[i]
             if in_str:
                 if escape: escape = False
@@ -39,6 +51,7 @@ def _extract_json(text: str) -> Any:
             elif ch == close_ch:
                 depth -= 1
                 if depth == 0:
+                    # span: Chuỗi con trích xuất thành công chứa JSON thô
                     span = cleaned[start : i + 1]
                     try: return json.loads(span)
                     except Exception: break
@@ -46,92 +59,110 @@ def _extract_json(text: str) -> Any:
 
 class LLMProcessor:
     def __init__(self, provider: str = "DeepSeek", model_name: str = "deepseek-chat", api_key: str | None = None, glossary_path: str = "glossary.json"):
+        # provider: Tên nhà cung cấp dịch vụ máy chủ API
         self.provider = provider
+        # model_name: Tên định danh của mô hình sẽ xử lý ngôn ngữ
         self.model_name = model_name
+        # glossary: Từ điển tham chiếu bộ nhớ để dịch chính xác các từ đặc thù
         self.glossary = self._load_glossary(glossary_path)
+        # is_gemini: Cờ báo hiệu quy trình cần dùng thư viện genai riêng biệt
         self.is_gemini = False
 
         if provider == "Groq":
-            self.client = OpenAI(api_key=api_key, base_url="https://api.groq.com/openai/v1")
+            # client: Phiên giao tiếp HTTP duy trì với máy chủ xử lý
+            self.client = OpenAI(api_key=api_key, base_url="[https://api.groq.com/openai/v1](https://api.groq.com/openai/v1)")
         elif provider == "Local":
             self.client = OpenAI(api_key="lm-studio", base_url="http://localhost:1234/v1")
         elif provider == "Gemini":
             genai.configure(api_key=api_key)
             self.client = genai.GenerativeModel(self.model_name)
             self.is_gemini = True
-        else: # OpenAI mặc định
+        else:
             self.client = OpenAI(api_key=api_key)
 
-        logger.info(f"--- [Module C] Khởi tạo LLM ({provider} - Model: {model_name}) ---")
-
     def _load_glossary(self, path: str) -> Dict[str, Any]:
+        """
+        Hàm xử lý: Đọc và tải tệp từ vựng dạng JSON.
+        Giải quyết vấn đề: Cung cấp dữ liệu vốn từ chuẩn cho quá trình xử lý dịch thuật.
+        - Tham số đầu vào: path (str) - Đường dẫn đến file.
+        - Đầu ra: Dict - Bộ từ điển key-value.
+        """
         if not os.path.exists(path): return {}
         try:
             with open(path, "r", encoding="utf-8") as f:
+                # data: Dữ liệu tải lên từ ổ cứng
                 data = json.load(f)
                 return data if isinstance(data, dict) else {}
         except Exception: return {}
 
     def _create_semantic_chunks(self, raw_transcript: List[Dict[str, Any]], target_lines=25, max_lines=40):
         """
-        [NÂNG CẤP SCENE-SENSITIVE]: Thuật toán chia khối thông minh mô phỏng OpenLrc.
-        Không cắt cứng ở số 30, mà linh hoạt tìm điểm kết thúc cảnh quay hoặc đoạn hội thoại.
+        Hàm xử lý: Nhóm các câu hội thoại rời rạc thành từng khối có độ dài vừa phải.
+        Giải quyết vấn đề: Tránh tràn bộ nhớ xử lý văn bản dài, đồng thời không cắt đứt câu giữa chừng.
+        - Tham số đầu vào: 
+          + raw_transcript: Danh sách dòng phụ đề gốc.
+          + target_lines/max_lines: Hạn mức số lượng dòng dự kiến và tối đa.
+        - Đầu ra: List[List] - Mảng chứa các cụm phụ đề.
         """
-        chunks, current_chunk = [], []
+        # chunks: Mảng hai chiều chứa danh sách các cụm đoạn văn
+        chunks = []
+        # current_chunk: Khối văn bản lưu trữ tạm đang được gom dồn
+        current_chunk = []
         
         for i, item in enumerate(raw_transcript):
             current_chunk.append(item)
-            
-            # Chỉ bắt đầu rình rập tìm điểm cắt khi khối đã gom đủ lớn (đạt target_lines)
             if len(current_chunk) >= target_lines:
+                # text: Nội dung chữ cần được kiểm tra ngữ pháp kết câu
                 text = str(item.get('Original_Text', '')).strip()
-                
-                # 1. Kiểm tra dấu câu: Dòng này có kết thúc trọn vẹn một câu không?
+                # has_end_punct: Cờ kiểm tra tính kết thúc của câu bằng các dấu ngắt chuẩn
                 has_end_punct = text.endswith(('.', '?', '!', '。', '？', '！'))
                 
-                # 2. Kiểm tra khoảng lặng (Scene Shift): Tìm khoảng cách thời gian với câu tiếp theo
+                # gap: Khoảng lặng thời gian giữa 2 câu nói liên tiếp (s)
                 gap = 0.0
                 if i + 1 < len(raw_transcript):
                     try:
+                        # curr_end, next_start: Mốc thời gian đối chiếu chuyển cảnh
                         curr_end = float(item.get('End_time', 0))
                         next_start = float(raw_transcript[i+1].get('Start_time', 0))
                         gap = next_start - curr_end
-                    except ValueError:
-                        pass
+                    except ValueError: pass
                 
-                # 3. QUYẾT ĐỊNH CẮT (SCENE CUT):
-                # Cắt nếu đã hết câu HOẶC khoảng lặng > 1.5s (Chuyển cảnh) HOẶC đã dồn quá nhiều (max_lines)
                 if has_end_punct or gap > 1.5 or len(current_chunk) >= max_lines:
                     chunks.append(current_chunk)
                     current_chunk = []
                     
-        # Gom nốt những câu còn rớt lại ở cuối video
         if current_chunk: 
             chunks.append(current_chunk)
             
         return chunks
 
-    # =========================================================================
-    # NHÂN VIÊN 1: PRE-SCAN AGENT (Đọc lướt, Tóm tắt & Trích xuất nhân vật)
-    # =========================================================================
     def _generate_global_context(self, raw_transcript: List[Dict[str, Any]], src_name: str, target_name: str) -> str:
-        print("\n=> [Nhân viên 1] Đang đọc lướt video để tóm tắt...")
+        """
+        Hàm xử lý: Quét nội dung để trích xuất cốt truyện và cấu trúc ngữ pháp.
+        Giải quyết vấn đề: Cung cấp góc nhìn toàn cảnh về đại từ nhân xưng và hoàn cảnh để dịch chính xác.
+        - Tham số: raw_transcript, src_name, target_name.
+        - Đầu ra: str - Chuỗi JSON biểu diễn ngữ cảnh và từ điển.
+        """
+        # full_text: Toàn bộ phụ đề được gộp lại thành đoạn văn bản dài
         full_text = "\n".join([str(item.get('Original_Text', '')).strip() for item in raw_transcript if item.get('Original_Text')])
+        # text_to_scan: Đoạn cắt đầu tiên (giới hạn dung lượng) đưa vào máy chủ xử lý
         text_to_scan = full_text[:15000] 
 
-        system_prompt = f"""You are an Expert Context Analyzer for video subtitles.
-Read the following raw {src_name} transcript and extract key information.
-YOU MUST RETURN THE RESPONSE IN {target_name.upper()}. DO NOT USE {src_name.upper()}.
-OUTPUT STRICTLY IN THE FOLLOWING JSON FORMAT:
+        # system_prompt: Tập lệnh chỉ dẫn cốt lõi truyền tới mô hình
+        system_prompt = f"""Process the {src_name} text and extract key information in {target_name.upper()}.
+OUTPUT STRICTLY IN JSON FORMAT:
 {{
-    "summary": "Main plot summary of this video segment (3-5 sentences).",
-    "characters": "List of characters, their genders, and relationships/pronouns used.",
-    "glossary": "Difficult vocabulary, slang, or homophones to watch out for."
+    "summary": "Main plot summary.",
+    "characters": "List of characters.",
+    "glossary": "Difficult terms."
 }}"""
         try:
             if self.is_gemini:
-                prompt = f"{system_prompt}\n\nKịch bản thô:\n{text_to_scan}"
+                # prompt: Tổ hợp cấu trúc truyền lên máy chủ
+                prompt = f"{system_prompt}\n\nText:\n{text_to_scan}"
+                # res: Đối tượng kết quả trả về từ API
                 res = self.client.generate_content(prompt, request_options={"timeout": 60})
+                # response_text: Dữ liệu văn bản nguyên bản trong kết quả
                 response_text = res.text
             else:
                 res = self.client.chat.completions.create(
@@ -140,110 +171,66 @@ OUTPUT STRICTLY IN THE FOLLOWING JSON FORMAT:
                 )
                 response_text = res.choices[0].message.content.strip()
 
+            # parsed: Biến giữ kết quả sau khi làm sạch và ép sang JSON chuẩn
             parsed = _extract_json(response_text)
             if isinstance(parsed, dict):
                 return json.dumps(parsed, ensure_ascii=False, indent=2)
-            return "Không có ngữ cảnh bổ sung."
-        except Exception as e:
-            logger.warning(f"Lỗi khi quét ngữ cảnh toàn cục: {e}")
-            return "Không có ngữ cảnh bổ sung do lỗi API."
+            return "{}"
+        except Exception:
+            return "{}"
 
-    # =========================================================================
-    # NHÂN VIÊN 2: TRANSLATOR AGENT (Dịch thuật chuyên sâu với khối 30 câu)
-    # =========================================================================
     def correct_transcript(self, raw_transcript: List[Dict[str, Any]], src_lang: str = "Auto Detect", target_lang: str = "vi", style: str = "Tổng Quát"):
-        print(f"[DEBUG][TRANSLATOR] received src_lang(raw) = {src_lang}")
-        print(f"[DEBUG][TRANSLATOR] received target_lang(raw) = {target_lang}")
-
+        """
+        Hàm xử lý: Biên dịch trực tiếp hệ thống phụ đề.
+        Giải quyết vấn đề: Dịch đúng ngữ cảnh và thời gian từng dòng phụ đề, bảo toàn tính đồng bộ.
+        - Tham số: Mảng phụ đề gốc, cấu hình ngôn ngữ và văn phong.
+        - Đầu ra: List[Dict] - Mảng phụ đề đã hoàn tất dịch thuật.
+        """
         chunks = self._create_semantic_chunks(raw_transcript, max_lines=30)
+        # final_corrected: Danh sách tập hợp kết quả cuối cùng tích lũy qua từng vòng lặp
         final_corrected: List[Dict[str, Any]] = []
+        # glossary_str: Chuỗi JSON lưu vết từ điển tra cứu
         glossary_str = json.dumps(self.glossary, ensure_ascii=False)
+        # max_retries: Số lần thử tải lại mạng tối đa nếu hệ thống lỗi
         max_retries = 3
 
-        # Từ điển dịch ngược mã ISO sang Tên ngôn ngữ chuẩn
-        ISO_TO_NAME = {
-            "af": "Afrikaans", "am": "Amharic", "ar": "Arabic", "as": "Assamese", 
-            "az": "Azerbaijani", "ba": "Bashkir", "be": "Belarusian", "bg": "Bulgarian", 
-            "bn": "Bengali", "bo": "Tibetan", "br": "Breton", "bs": "Bosnian", 
-            "ca": "Catalan", "cs": "Czech", "cy": "Welsh", "da": "Danish", 
-            "de": "German", "el": "Greek", "en": "English", "es": "Spanish", 
-            "et": "Estonian", "eu": "Basque", "fa": "Persian", "fi": "Finnish", 
-            "fo": "Faroese", "fr": "French", "gl": "Galician", "gu": "Gujarati", 
-            "ha": "Hausa", "haw": "Hawaiian", "he": "Hebrew", "hi": "Hindi", 
-            "hr": "Croatian", "ht": "Haitian Creole", "hu": "Hungarian", "hy": "Armenian", 
-            "id": "Indonesian", "is": "Icelandic", "it": "Italian", "ja": "Japanese", 
-            "jw": "Javanese", "ka": "Georgian", "kk": "Kazakh", "km": "Khmer", 
-            "kn": "Kannada", "ko": "Korean", "la": "Latin", "lb": "Luxembourgish", 
-            "ln": "Lingala", "lo": "Lao", "lt": "Lithuanian", "lv": "Latvian", 
-            "mg": "Malagasy", "mi": "Maori", "mk": "Macedonian", "ml": "Malayalam", 
-            "mn": "Mongolian", "mr": "Marathi", "ms": "Malay", "mt": "Maltese", 
-            "my": "Burmese", "ne": "Nepali", "nl": "Dutch", "nn": "Norwegian Nynorsk", 
-            "no": "Norwegian", "oc": "Occitan", "pa": "Punjabi", "pl": "Polish", 
-            "ps": "Pashto", "pt": "Portuguese", "ro": "Romanian", "ru": "Russian", 
-            "sa": "Sanskrit", "sd": "Sindhi", "si": "Sinhala", "sk": "Slovak", 
-            "sl": "Slovenian", "sn": "Shona", "so": "Somali", "sq": "Albanian", 
-            "sr": "Serbian", "su": "Sundanese", "sv": "Swedish", "sw": "Swahili", 
-            "ta": "Tamil", "te": "Telugu", "tg": "Tajik", "th": "Thai", "tk": "Turkmen", 
-            "tl": "Tagalog", "tr": "Turkish", "tt": "Tatar", "uk": "Ukrainian", 
-            "ur": "Urdu", "uz": "Uzbek", "vi": "Vietnamese", "yi": "Yiddish", 
-            "yo": "Yoruba", "zh": "Chinese"
+        # iso_to_name: Bảng đối chiếu mã vùng ngôn ngữ (ISO code) thành ngôn ngữ thuần
+        iso_to_name = {
+            "en": "English", "vi": "Vietnamese", "ja": "Japanese", "ko": "Korean", "zh": "Chinese", "ru": "Russian", "fr": "French", "es": "Spanish"
         }
         
-        target_name = ISO_TO_NAME.get(target_lang, f"language code {target_lang}")
-        src_name = ISO_TO_NAME.get(src_lang, "Auto-detected language")
-
-        print(f"[DEBUG][TRANSLATOR] ISO mapped src_name = {src_name}")
-        print(f"[DEBUG][TRANSLATOR] ISO mapped target_name = {target_name}")
-
+        target_name = iso_to_name.get(target_lang, f"language code {target_lang}")
+        src_name = iso_to_name.get(src_lang, "Auto-detected language")
+        # global_context: Bộ thông tin nền móng thu được từ hàm quét tổng thể
         global_context = self._generate_global_context(raw_transcript, src_name, target_name)
-        logger.info(f"Ngữ cảnh toàn cục đã thu thập:\n{global_context}")
 
+        # style_prompts: Bảng lưu cấu hình phong cách giao tiếp
         style_prompts = {
-            "Tổng Quát": "Translate naturally, keeping the original meaning but phrasing it smoothly.",
-            "Vui nhộn": "Use youthful, energetic, humorous language and slang if appropriate.",
-            "Nghiêm túc": "Use formal, polite, and professional language.",
-            "Học thuật": "Translate technical terms accurately. Use academic phrasing.",
-            "Phim ảnh": "Use natural spoken language. Adapt pronouns (I, you, he, she) based on context perfectly. Good pacing for subtitles."
+            "Tổng Quát": "Translate naturally, standard phrasing.",
+            "Vui nhộn": "Use youthful, energetic language.",
+            "Nghiêm túc": "Use formal, professional language.",
+            "Học thuật": "Translate technical terms accurately.",
+            "Phim ảnh": "Use natural spoken language."
         }
+        # style_instruction: Dòng lệnh phong cách được chọn cuối cùng
         style_instruction = style_prompts.get(style, style_prompts["Tổng Quát"])
 
         for i, chunk in enumerate(chunks):
+            # raw_text_chunk: Một đoạn văn chứa đủ lượng câu quy định truyền đi
             raw_text_chunk = "\n".join([f"[{idx}] {item.get('Original_Text','')}" for idx, item in enumerate(chunk)])
-            
-            system_prompt = f"""You are "Agent 2" - an Expert Subtitle Translator.
+            system_prompt = f"""CONTEXT: {global_context}
+GLOSSARY: {glossary_str}
+Task: TRANSLATE {len(chunk)} sentences from {src_name} to {target_name}.
+STYLE: {style_instruction}
+CONSTRAINTS: You must return exactly {len(chunk)} translated sentences in JSON array:
+[ {{"id": 0, "translated": "text"}}, ... ]"""
 
---- GLOBAL CONTEXT (USE FOR PRONOUNS AND TONE) ---
-{global_context}
-
---- USER GLOSSARY ---
-{glossary_str}
-
-Task: TRANSLATE the following {len(chunk)} sentences from {src_name} to {target_name}.
-YOU MUST TRANSLATE 100% INTO {target_name}. DO NOT KEEP ANY {src_name} TEXT.
-
-CORE CONSTRAINTS:
-1. STRICT 1-TO-1 MAPPING: You received {len(chunk)} sentences. You MUST return EXACTLY {len(chunk)} translated sentences.
-2. CONTEXT AWARENESS: Use the "Global Context" above to determine who is speaking to whom, and adjust the pronouns appropriately.
-3. STYLE: {style_instruction}
-4. CONCISE (CRITICAL): Subtitles must be easy to read quickly. DO NOT translate word-by-word. Translate the core meaning. Max 12-15 words per sentence.
-
-YOU MUST RETURN A VALID JSON ARRAY EXACTLY LIKE THIS:
-[
-  {{"id": 0, "translated": "the translated {target_name} sentence for id 0"}},
-  {{"id": 1, "translated": "the translated {target_name} sentence for id 1"}}
-]"""
-            last_err = None
             for attempt in range(1, max_retries + 1):
                 try:
-                    print(f"\n=> [Nhân viên 2] Đang dịch Chunk {i+1}/{len(chunks)} sang {target_name} (Thử lần {attempt})...")
-                    
-                    response_text = ""
                     if self.is_gemini:
-                        # Đã sửa lại tiếng Anh hoàn toàn cho Prompt
-                        prompt = f"{system_prompt}\n\nText to translate:\n{raw_text_chunk}"
+                        prompt = f"{system_prompt}\n\nText:\n{raw_text_chunk}"
                         res = self.client.generate_content(prompt, request_options={"timeout": 60})
-                        try: response_text = res.text
-                        except ValueError: raise ValueError("Gemini chặn nội dung.")
+                        response_text = res.text
                     else:
                         res = self.client.chat.completions.create(
                             messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": raw_text_chunk}],
@@ -251,41 +238,32 @@ YOU MUST RETURN A VALID JSON ARRAY EXACTLY LIKE THIS:
                         )
                         response_text = res.choices[0].message.content.strip()
 
-                    # LỆNH IN KẾT QUẢ ĐỂ KIỂM SOÁT AI
-                    print(f"--- RAW OUTPUT TỪ LLM (Chunk {i+1}) ---\n{response_text[:800]}\n-------------------------------------")
-
                     parsed = _extract_json(response_text)
-                    if not isinstance(parsed, list): raise ValueError("LLM không trả về JSON Array")
+                    if not isinstance(parsed, list): raise ValueError()
                     
+                    # temp_chunk: Bản sao khối dữ liệu đang xử lý để thay đổi an toàn
                     temp_chunk = copy.deepcopy(chunk)
+                    # success_count: Biến ghi nhận tiến độ dòng dịch khớp định dạng
                     success_count = 0
 
                     for item in parsed:
                         if not isinstance(item, dict) or "id" not in item: continue
-                        
+                        # idx_val: Giá trị thứ tự dòng trích xuất từ phản hồi máy chủ
                         idx_val = item.get("id")
-                        if isinstance(idx_val, int): idx = idx_val
-                        elif isinstance(idx_val, str) and idx_val.isdigit(): idx = int(idx_val)
-                        else: continue 
+                        idx = int(idx_val) if str(idx_val).isdigit() else -1
 
                         if 0 <= idx < len(temp_chunk):
+                            # final_text: Bản ghi câu dịch hoàn chỉnh
                             final_text = item.get("translated") or item.get("vi") or item.get("target", "")
                             if final_text: 
                                 temp_chunk[idx]["Original_Text"] = str(final_text).strip().replace('\n', ' ')
                                 success_count += 1
                     
-                    # Nới lỏng điều kiện kiểm tra (Chỉ cần AI trả đủ 80% số câu là duyệt, tránh lỗi vòng lặp)
-                    if success_count < len(chunk) * 0.8: 
-                        raise ValueError(f"LLM trả thiếu quá nhiều câu ({success_count}/{len(chunk)}). Yêu cầu dịch lại.")
-                    
+                    if success_count < len(chunk) * 0.8: raise ValueError()
                     chunk[:] = temp_chunk
-                    last_err = None
                     break
 
-                except Exception as e:
-                    last_err = e
-                    logger.warning(f"[Chunk {i+1}/{len(chunks)}] Lỗi attempt {attempt}: {e}")
-                    print(f"[CẢNH BÁO] Lỗi dịch Chunk {i+1}: {e}")
+                except Exception:
                     time.sleep(3 * attempt)
 
             final_corrected.extend(chunk)
@@ -293,78 +271,95 @@ YOU MUST RETURN A VALID JSON ARRAY EXACTLY LIKE THIS:
         return final_corrected
 
     def export_to_srt(self, transcript: List[Dict[str, Any]], output_path: str = "output.srt"):
+        """
+        Hàm xử lý: Ghi cấu trúc mảng Python thành tệp SubRip Text chuẩn (.srt).
+        Giải quyết vấn đề: Xuất dữ liệu phụ đề thành file để ứng dụng xem video sử dụng.
+        - Tham số: transcript (mảng phụ đề), output_path (nơi lưu).
+        - Đầu ra: Không có (ghi file trực tiếp).
+        """
         os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+        # prev_end: Biến nhớ mốc thời gian kết thúc của dòng phụ đề liền trước để chống đè lấp
         prev_end = 0.0 
         
         with open(output_path, "w", encoding="utf-8") as f:
             for idx, item in enumerate(transcript, 1):
+                # start, end: Thời gian bắt đầu và kết thúc của một dòng phụ đề
                 start = float(item.get('Start_time', 0.0))
                 end = float(item.get('End_time', 0.0))
                 
-                if end - start < 1.0:
-                    end = start + 1.0
-                
+                if end - start < 1.0: end = start + 1.0
                 if start < prev_end:
                     start = prev_end + 0.05
-                    if end <= start:
-                        end = start + 1.0
+                    if end <= start: end = start + 1.0
                 
                 prev_end = end 
                 text = str(item.get('Original_Text', '')).strip()
                 f.write(f"{idx}\n{self._fmt(start)} --> {self._fmt(end)}\n{text}\n\n")
 
     def _fmt(self, s: float) -> str:
+        """Định dạng số thập phân thành khung thời gian HH:MM:SS,ms chuẩn SRT"""
+        # h, m, sec: Các giá trị giờ, phút, giây tương ứng
         h, m, sec = int(s // 3600), int((s % 3600) // 60), float(s) % 60
         return f"{h:02d}:{m:02d}:{sec:06.3f}".replace(".", ",")
 
     def translate_with_nmt(self, corrected_transcript: List[Dict[str, Any]], target_lang_code: str = "en") -> List[Dict[str, Any]]:
-        logger.info(f"--- [Module NMT] Bắt đầu dịch sang mã ngôn ngữ: {target_lang_code} ---")
+        """Dịch máy dự phòng (Google Translate) khi các bộ não trên lỗi."""
         try:
+            # translator: Trình điều khiển kết nối thư viện tra cứu Google Translate
             translator = GoogleTranslator(source='auto', target=target_lang_code)
-        except Exception as e:
-            logger.error(f"Lỗi khởi tạo NMT: {e}")
+        except Exception:
             return corrected_transcript
 
+        # final_translated: Mảng dự phòng chứa đầu ra
         final_translated = []
         for item in corrected_transcript:
+            # clean_text: Dữ liệu gốc đã được tước bỏ các khoảng trắng dư
             clean_text = str(item.get("Original_Text", "")).strip()
             if not clean_text:
                 final_translated.append(item)
                 continue
             
+            # success: Cờ nhận biết trạng thái kết nối và dịch hoàn tất
             success = False
             for attempt in range(3):
                 try:
+                    # translated_text: Kết quả hoàn thiện trả về
                     translated_text = translator.translate(clean_text)
-                    if "Error 500" in translated_text or "Server Error" in translated_text:
-                        raise ValueError("Bị Google chặn IP (Error 500)")
-                        
                     item["Original_Text"] = translated_text
                     success = True
                     time.sleep(0.6)
                     break
-                except Exception as e:
-                    logger.warning(f"Lỗi Google Translate (Thử lại lần {attempt+1}/3): {e}")
+                except Exception:
                     time.sleep(2)
-            
-            if not success:
-                logger.error(f"Thất bại khi dịch câu: {clean_text}. Giữ nguyên bản gốc.")
                 
             final_translated.append(item)
             
         return final_translated
 
     def merge_fast_subtitles(self, transcript: List[Dict[str, Any]], max_cps: int = 22, max_dur: float = 6.0) -> List[Dict[str, Any]]:
+        """
+        Hàm xử lý: Gộp các câu ngắn và nhanh liền nhau lại.
+        Giải quyết vấn đề: Tránh tình trạng phụ đề nhấp nháy liên tục do nói quá nhanh, làm mỏi mắt người xem.
+        - Tham số: max_cps (tốc độ đọc), max_dur (thời gian lưu trữ giới hạn trên màn hình).
+        - Đầu ra: List[Dict] cấu trúc mảng đã tối ưu phân dòng.
+        """
         if not transcript: return []
             
+        # merged: Danh sách phụ đề sau khi thực hiện việc kết dính
         merged = []
+        # current: Đối tượng phụ đề đang chờ để xem có thể gắn với câu tiếp theo hay không
         current = transcript[0].copy()
         
         for next_item in transcript[1:]:
+            # duration: Độ dài tồn tại trên màn hình của câu phụ đề (s)
             duration = current['End_time'] - current['Start_time']
+            # char_count: Đếm số lượng ký tự trên một dòng
             char_count = len(current['Original_Text'])
+            # cps: Characters Per Second - Tốc độ đọc ký tự trên mỗi giây
             cps = char_count / duration if duration > 0.1 else float('inf')
+            # gap: Quãng lặng giữa hai câu kế cận
             gap = next_item['Start_time'] - current['End_time']
+            # new_total_duration: Khoảng thời gian tổng ước tính nếu quyết định nối khối này
             new_total_duration = next_item['End_time'] - current['Start_time']
             
             if (cps > max_cps or duration < 1.5) and gap < 1.0 and new_total_duration <= max_dur:

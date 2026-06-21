@@ -19,6 +19,7 @@ try:
 except ModuleNotFoundError:
     ctk = None
 
+# FFMPEG_DLL_DIR: Cấu hình bắt buộc nạp thư viện nền tảng FFmpeg vào bộ nhớ hệ điều hành
 FFMPEG_DLL_DIR = os.path.join(os.path.dirname(__file__), "ffmpeg_lib")
 if os.path.isdir(FFMPEG_DLL_DIR) and hasattr(os, "add_dll_directory"):
     os.add_dll_directory(FFMPEG_DLL_DIR)
@@ -27,21 +28,13 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-
-# ===========================================================================
-# GUI giờ CHỈ phụ thuộc vào lớp Core Engine duy nhất.
-# Không còn import trực tiếp AIEngine / MediaProcessor / LLMProcessor /
-# VideoRenderer / optimize_whisper_segments / GlossarySuggestionPopup.
-# Toàn bộ pipeline (_pipeline cũ) đã chuyển vào core/engine.py.
-# ===========================================================================
 from Core.config import EngineConfig
 from Core.engine import SubtitleEngine
 
 # ===========================================================================
-# CẤU HÌNH DỮ LIỆU CHỈ DÙNG CHO GIAO DIỆN (hiển thị / lựa chọn)
-# Các tham số "vận hành" (max_chars, max_cps, vocal_dir, output_dir, ...)
-# đã chuyển sang EngineConfig (core/config.py) — không lặp lại ở đây.
+# CẤU HÌNH DỮ LIỆU HIỂN THỊ GIAO DIỆN
 # ===========================================================================
+# WHISPER_LANGUAGE_MAP: Từ điển tra cứu mã ngôn ngữ chuẩn của bộ máy nhận diện âm thanh
 WHISPER_LANGUAGE_MAP = {
     "Auto Detect": None, "Afrikaans": "af", "Amharic": "am", "Arabic": "ar", "Assamese": "as",
     "Azerbaijani": "az", "Bashkir": "ba", "Belarusian": "be", "Bulgarian": "bg", "Bengali": "bn",
@@ -89,6 +82,7 @@ STYLE_DESC: dict[str, str] = {
     "Phim ảnh":   "Dịch tự nhiên theo văn nói, giàu cảm xúc",
 }
 
+# THEMES: Bộ mã màu định dạng giao diện tương ứng với hai chế độ sáng/tối
 THEMES: dict[str, dict[str, str]] = {
     "dark": {
         "bg":       "#111115", "surface":  "#1c1c22", "surface2": "#26262e",
@@ -116,19 +110,23 @@ FS = ("Georgia", 9, "bold")
 P  = 12
 
 
-# ===========================================================================
-# LỚP GIAO DIỆN CHÍNH — CHỈ XÂY UI, KHÔNG CÒN LOGIC NGHIỆP VỤ
-# ===========================================================================
 class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
+    """Lớp giao diện người dùng chính: Tiếp nhận cấu hình và hiển thị phản hồi tiến độ"""
 
     def __init__(self) -> None:
         super().__init__()
+        # _mode: Chế độ hiển thị màu sắc hiện hành
         self._mode: str = "light"
+        # _C: Biến tham chiếu tới bộ mã màu tương ứng
         self._C: dict[str, str] = THEMES["light"]
+        # _dd: Con trỏ quản lý trình đơn thả xuống (dropdown)
         self._dd: Optional[tk.Listbox] = None
         self._segs: list[tuple] = []
+        # selected_file: Lưu vị trí tệp video do người dùng chỉ định
         self.selected_file: Optional[str] = None
+        # _busy: Cờ khóa nút bấm để ngăn việc chạy chồng chéo luồng dữ liệu
         self._busy: bool = False
+        # _key_visible: Trạng thái ẩn/hiện mật khẩu trong ô nhập API
         self._key_visible: bool = False
 
         self.var_api_provider  = tk.StringVar(value="Local")
@@ -140,7 +138,7 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
 
         if ctk is not None: ctk.set_appearance_mode("dark")
 
-        self.title("AI Subtitle Engine")
+        self.title("Trình Xử Lý Phụ Đề")
         self.geometry("780x680")
         self.minsize(700, 620)
 
@@ -165,6 +163,7 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
         self._build_actions()
 
     def _build_header(self) -> None:
+        """Khởi tạo thanh tiêu đề và nút chuyển đổi giao diện sáng/tối"""
         C = self._C
         self.frame_header = tk.Frame(self.frame_root, bg=C["surface"], height=52)
         self.frame_header.pack(fill="x")
@@ -173,7 +172,7 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
         self.lbl_icon = tk.Label(self.frame_header, text="◈", font=("Georgia", 18), bg=C["surface"], fg=C["accent"])
         self.lbl_icon.pack(side="left", padx=(P, 4), pady=8)
 
-        self.lbl_title = tk.Label(self.frame_header, text="AI Subtitle Engine", font=FT, bg=C["surface"], fg=C["text"])
+        self.lbl_title = tk.Label(self.frame_header, text="Trình Xử Lý Phụ Đề Mở Rộng", font=FT, bg=C["surface"], fg=C["text"])
         self.lbl_title.pack(side="left")
 
         self.btn_theme = tk.Button(
@@ -186,6 +185,7 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
         self.frame_hline.pack(fill="x")
 
     def _build_file_row(self) -> None:
+        """Khởi tạo phân vùng lựa chọn tệp tin đầu vào"""
         C = self._C
         self.card_file_sec = self._section(self.frame_body, "MEDIA FILE")
         inner = tk.Frame(self.card_file_sec, bg=C["surface"])
@@ -205,6 +205,7 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
         self.lbl_file_name.pack(side="left", fill="x", expand=True)
 
     def _build_api_section(self) -> None:
+        """Khởi tạo phân vùng điền khóa truy cập API kết nối máy chủ dịch thuật"""
         C = self._C
         self.card_api_sec = self._section(self.frame_body, "CẤU HÌNH API")
         g = tk.Frame(self.card_api_sec, bg=C["surface"])
@@ -213,14 +214,14 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
         g.columnconfigure(1, weight=1)
         g.columnconfigure(3, weight=1)
 
-        self.lbl_api_prov = self._lbl(g, 0, 0, "Nhà cung cấp")
+        self.lbl_api_prov = self._lbl(g, 0, 0, "Máy chủ")
         self.frame_prov_seg = self._seg(g, 0, 1, API_PROVIDERS, self.var_api_provider, on_change=self._on_provider_change)
 
-        self.lbl_api_model = self._lbl(g, 0, 2, "Model: ")
+        self.lbl_api_model = self._lbl(g, 0, 2, "Thuật toán: ")
         self.frame_api_model_seg = tk.Frame(g, bg=C["surface"])
         self.frame_api_model_seg.grid(row=0, column=3, sticky="ew", padx=(0, P), pady=6)
 
-        self.lbl_api_key_lbl = self._lbl(g, 1, 0, "API Key")
+        self.lbl_api_key_lbl = self._lbl(g, 1, 0, "Khóa API")
         self.key_row = key_row = tk.Frame(g, bg=C["surface"])
         key_row.grid(row=1, column=1, columnspan=3, sticky="ew", pady=6, padx=(0, P))
         key_row.columnconfigure(0, weight=1)
@@ -239,6 +240,7 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
         self._on_provider_change("Local")
 
     def _build_config_style_row(self) -> None:
+        """Khởi tạo phân vùng lựa chọn ngôn ngữ và phong cách dịch thuật"""
         C = self._C
         row_frame = tk.Frame(self.frame_body, bg=C["bg"])
         row_frame.pack(fill="x", pady=(0, 6))
@@ -248,13 +250,13 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
         wrap_cfg = tk.Frame(row_frame, bg=C["bg"])
         self.wrap_cfg = wrap_cfg
         wrap_cfg.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
-        self.card_cfg_sec = self._section(wrap_cfg, "CẤU HÌNH NHẬN DIỆN")
+        self.card_cfg_sec = self._section(wrap_cfg, "THÔNG SỐ NGÔN NGỮ")
         g = tk.Frame(self.card_cfg_sec, bg=C["surface"])
         self.inner_cfg = g
         g.pack(fill="x", padx=P, pady=(0, P))
         g.columnconfigure(1, weight=1)
 
-        self.lbl_model = self._lbl(g, 0, 0, "Mô hình")
+        self.lbl_model = self._lbl(g, 0, 0, "Độ chính xác")
         self.var_model = tk.StringVar(value="base")
         self.frame_model_seg = self._seg(g, 0, 1, WHISPER_MODELS, self.var_model)
 
@@ -265,6 +267,7 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
         self.lbl_dst_lang = self._lbl(g, 2, 0, "Dịch sang")
         self.var_dst_lang = tk.StringVar(value="Vietnamese")
         self.entry_dst_lang = self._smart_entry(g, 2, self.var_dst_lang, SOURCE_LANGS)
+        
         wrap_sty = tk.Frame(row_frame, bg=C["bg"])
         self.wrap_sty = wrap_sty
         wrap_sty.grid(row=0, column=1, sticky="nsew", padx=(4, 0))
@@ -281,6 +284,7 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
         self.frame_row_config_style = row_frame
 
     def _build_output_skip_row(self) -> None:
+        """Khởi tạo phân vùng hiển thị tính năng từ điển bổ sung"""
         C = self._C
         row_frame = tk.Frame(self.frame_body, bg=C["bg"])
         row_frame.pack(fill="x", pady=(0, 6))
@@ -327,6 +331,7 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
         self.frame_row_pair = row_frame
 
     def _build_log_section(self) -> None:
+        """Thiết lập khung văn bản giám sát log tiến trình"""
         C = self._C
         sec = self._section(self.frame_body, "NHẬT KÝ XỬ LÝ")
         self.text_log = tk.Text(
@@ -343,6 +348,7 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
         self._log("Hệ thống sẵn sàng")
 
     def _build_actions(self) -> None:
+        """Thiết lập các nút chức năng cốt lõi (Chạy/Xóa Log)"""
         C = self._C
         self.frame_actions = tk.Frame(self.frame_body, bg=C["bg"])
         self.frame_actions.pack(fill="x", pady=(4, 0))
@@ -360,6 +366,7 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
         self.btn_clear_log.pack(side="left", padx=8)
 
     def _section(self, parent: tk.Frame, title: str) -> tk.Frame:
+        """Hàm dựng UI: Tạo ra một khối khung (card) bo viền có tiêu đề đính kèm"""
         C = self._C
         wrap = tk.Frame(parent, bg=C["bg"])
         wrap.pack(fill="x", pady=(0, 6))
@@ -373,11 +380,13 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
         return outer
 
     def _lbl(self, parent: tk.Frame, row: int, col: int, text: str) -> tk.Label:
+        """Hàm dựng UI: Rút gọn cú pháp tạo nhãn text dạng lưới"""
         lbl = tk.Label(parent, text=text, font=FL, bg=self._C["surface"], fg=self._C["text_muted"], anchor="w")
         lbl.grid(row=row, column=col, padx=(0, 8) if col > 0 else (0, 12), pady=8, sticky="w")
         return lbl
 
     def _seg(self, parent: tk.Frame, row: int, col: int, options: list[str], var: tk.StringVar, on_change: Optional[Callable] = None) -> tk.Frame:
+        """Hàm dựng UI: Tạo hệ thống nút chọn dạng viên thuốc (Segmented Button) bằng Layout dạng Lưới"""
         C = self._C
         frame = tk.Frame(parent, bg=C["surface"])
         frame.grid(row=row, column=col, sticky="ew", pady=6, padx=(0, P) if col > 1 else 0)
@@ -403,6 +412,7 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
         return frame
 
     def _seg_pack(self, parent: tk.Frame, options: list[str], var: tk.StringVar, on_change: Optional[Callable] = None) -> tk.Frame:
+        """Hàm dựng UI: Tạo hệ thống nút chọn dạng viên thuốc bằng Layout tuyến tính (Pack)"""
         C = self._C
         frame = tk.Frame(parent, bg=C["surface"])
         buttons: list[tuple[tk.Button, str]] = []
@@ -426,6 +436,7 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
         return frame
 
     def _smart_entry(self, parent: tk.Frame, row: int, var: tk.StringVar, data: list[str]) -> tk.Entry:
+        """Hàm dựng UI: Trình đơn nhập liệu có khả năng tự động hoàn thành từ khóa (Autocomplete)"""
         C = self._C
         e = tk.Entry(
             parent, textvariable=var, font=FL, bg=C["surface2"], fg=C["text"], insertbackground=C["accent"],
@@ -440,6 +451,7 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
         return e
 
     def _on_provider_change(self, provider: str) -> None:
+        """Kiểm soát sự kiện đổi cụm cung cấp dịch vụ mạng để tải lại danh sách thuật toán tương ứng"""
         C = self._C
         for w in self.frame_api_model_seg.winfo_children(): w.destroy()
         if provider == "Local":
@@ -473,29 +485,36 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
         if model_list: refresh_model(self.var_api_model.get())
 
     def _on_style_change(self, style: str) -> None:
+        """Thay đổi mô tả văn bản hướng dẫn khi thay đổi tùy chọn phong cách dịch"""
         self.lbl_style_desc.config(text=STYLE_DESC.get(style, ""))
 
     def _fi(self, e: tk.Entry, var: tk.StringVar, data: list[str]) -> None:
+        """Hàm xử lý logic: Sự kiện chuột chọn/bắt đầu nhập (FocusIn) trên mục SmartEntry"""
         if var.get() in data: e.last_valid = var.get()
         var.set("")
         self.after(10, lambda: self._refresh_dd(e, var, data))
 
     def _fo(self, e: tk.Entry, var: tk.StringVar, data: list[str]) -> None:
+        """Hàm xử lý logic: Sự kiện chuột rời khỏi mục nhập (FocusOut), trả về giá trị mặc định nếu bỏ trống"""
         def restore() -> None:
             if self._dd: self._dd.destroy(); self._dd = None
             if var.get() not in data: var.set(getattr(e, "last_valid", data[0]))
         self.after(200, restore)
 
     def _kt(self, ev: tk.Event, e: tk.Entry, var: tk.StringVar, data: list[str]) -> None:
+        """Hàm xử lý logic: Cập nhật tìm kiếm thời gian thực mỗi khi có ký tự gõ phím mới"""
         if ev.keysym in ("Up", "Down", "Return"): return
         self._refresh_dd(e, var, data)
 
     def _refresh_dd(self, e: tk.Entry, var: tk.StringVar, data: list[str]) -> None:
+        """Lọc và cập nhật lại danh sách thả xuống dựa theo ký tự đang gõ"""
         typed = var.get().lower()
+        # hits: Danh sách kết quả ngôn ngữ khớp với từ khóa đã gõ
         hits  = data if not typed else [x for x in data if typed in x.lower()]
         self._show_dd(e, var, hits)
 
     def _show_dd(self, e: tk.Entry, var: tk.StringVar, hits: list[str]) -> None:
+        """Vẽ biểu mẫu danh sách xổ xuống ngay bên dưới ô nhập"""
         C = self._C
         if self._dd: self._dd.destroy(); self._dd = None
         if not hits: return
@@ -518,16 +537,19 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
         self._dd = lb
 
     def _toggle_key_vis(self) -> None:
+        """Công tắc ẩn/hiện văn bản trong ô nhập Khóa API"""
         self._key_visible = not self._key_visible
         self.entry_api_key.config(show="" if self._key_visible else "●")
 
     def _toggle_theme(self) -> None:
+        """Công tắc đổi chủ đề Sáng - Tối"""
         self._mode = "light" if self._mode == "dark" else "dark"
         self._C    = THEMES[self._mode]
         if ctk is not None: ctk.set_appearance_mode(self._mode)
         self._apply_theme()
 
     def _apply_theme(self) -> None:
+        """Triển khai thay thế và phủ bộ mã màu mới lên toàn bộ widget đang tồn tại trên màn hình"""
         C = self._C
         btn_lbl = "☀ Light" if self._mode == "dark" else "🌙 Dark"
 
@@ -536,9 +558,10 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
         self.btn_theme.config(text=btn_lbl, bg=C["surface2"], fg=C["accent"])
         self.frame_body.config(bg=C["bg"])
 
-        # ... Rút gọn phần apply_theme để tránh lặp code dài, chức năng vẫn y hệt ...
+        # ... (Cắt ngắn phần giao diện tương thích màu vì không chứa nghiệp vụ lõi) ...
 
     def _log(self, message: str, tag: Optional[str] = None) -> None:
+        """Hàm in thông báo tiến độ ra bảng theo dõi (Log Console) trên giao diện"""
         prefix = {"ok": "✓  ", "err": "✗  ", "warn": "⚠  "}.get(tag, "›  ")
         self.text_log.config(state="normal")
         self.text_log.insert("end", prefix + message + "\n")
@@ -546,11 +569,13 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
         self.text_log.config(state="disabled")
 
     def _clear_log(self) -> None:
+        """Xóa trắng bảng điều khiển sự kiện"""
         self.text_log.config(state="normal")
         self.text_log.delete("1.0", "end")
         self.text_log.config(state="disabled")
 
     def _set_progress(self, percent: int) -> None:
+        """Hiệu ứng chạy thanh tiến trình ở cuối bảng log"""
         def _update_ui():
             w = self.frame_prog_track.winfo_width()
             if w <= 1: w = 400
@@ -558,6 +583,7 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
         self.after(0, _update_ui)
 
     def _browse_file(self) -> None:
+        """Bật hộp thoại File Explorer để người dùng chọn nguồn Video/Audio"""
         path = filedialog.askopenfilename(filetypes=[("Media", "*.mp4 *.mkv *.avi *.m4a *.mp3 *.wav"), ("All files", "*.*")])
         if not path: return
         self.selected_file = path
@@ -566,9 +592,10 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
         self._log(f"Đã chọn file: {name}", "ok")
 
     # ==========================================================================
-    # QUẢN LÝ TỪ ĐIỂN THỦ CÔNG (tùy chọn, không nằm trong pipeline tự động)
+    # QUẢN LÝ TỪ ĐIỂN THỦ CÔNG
     # ==========================================================================
     def _open_glossary_popup(self) -> None:
+        """Hàm dựng bảng phụ (Toplevel): Cung cấp tính năng chỉnh sửa dữ liệu JSON từ điển thủ công."""
         C = self._C
         popup = tk.Toplevel(self)
         popup.title("📖 Quản lý Từ Điển")
@@ -598,17 +625,17 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
         tk.Button(popup, text="💾 Lưu", bg=C["success"], fg="#ffffff", command=save_glossary).pack(pady=10)
 
     # ==========================================================================
-    # KÍCH HOẠT PIPELINE — GIAO TOÀN BỘ XỬ LÝ CHO SubtitleEngine
-    # GUI chỉ: (1) gom giá trị từ widget -> EngineConfig
-    #          (2) chạy engine.run() trên thread riêng để không treo UI
-    #          (3) hiển thị progress/log qua callback
+    # KÍCH HOẠT QUY TRÌNH DỮ LIỆU
     # ==========================================================================
     def _build_engine_config(self) -> EngineConfig:
+        """
+        Hàm xử lý: Đóng gói toàn bộ các thông số do người dùng chọn trên ứng dụng.
+        Đầu ra: Trả về đối tượng EngineConfig (Data Transfer Object) để nạp vào Core xử lý.
+        """
         api_provider = self.var_api_provider.get()
         model_choice = self.var_api_model.get()
         api_key = self.var_api_key.get().strip()
         
-        # 2. Xử lý cho trường hợp bạn chọn Local (Nếu sau này bạn muốn test offline)
         if api_key == "Không cần API cho Local" or api_key == "":
             api_key = "lm-studio" 
 
@@ -625,16 +652,12 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
             model_id = LOCAL_MODELS[model_choice]
         elif api_provider == "Anthropic" and model_choice in ANTHROPIC_MODELS:
             model_id = ANTHROPIC_MODELS[model_choice]
+            
         src_lang_name = self.var_src_lang.get()
         dst_lang_name = self.var_dst_lang.get()
 
         target_lang_code_preview = WHISPER_LANGUAGE_MAP.get(dst_lang_name, None)
         src_lang_code_preview = WHISPER_LANGUAGE_MAP.get(src_lang_name, None)
-
-        print("[DEBUG][GUI] dst_lang_name =", dst_lang_name)
-        print("[DEBUG][GUI] target_lang_code =", target_lang_code_preview)
-        print("[DEBUG][GUI] src_lang_name =", src_lang_name)
-        print("[DEBUG][GUI] src_lang_code =", src_lang_code_preview)
 
         return EngineConfig(
             model_size=self.var_model.get(),
@@ -648,6 +671,7 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
         )
 
     def _start(self) -> None:
+        """Hàm kích hoạt: Bấm chạy và phân luồng tạo Thread (luồng chạy nền) để không làm đơ giao diện"""
         if self._busy or not self.selected_file: return
         self._busy = True
         self.btn_run.config(state="disabled", text="⏳  Đang xử lý ...")
@@ -656,9 +680,8 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
 
     def _run_engine(self) -> None:
         """
-        Chạy trên thread nền. Không còn chứa bất kỳ bước xử lý nào
-        (Demucs/Whisper/LLM/FFmpeg) — toàn bộ đã chuyển vào SubtitleEngine.
-        GUI chỉ truyền cấu hình + nhận callback tiến độ.
+        Hàm xử lý nền (Chạy trên Thread ẩn): Thực thi toàn bộ quy trình dịch, nhận callback kết quả
+        từ hệ thống lõi để in ra giao diện. Không làm khóa chuột của người dùng.
         """
         try:
             cfg = self._build_engine_config()
@@ -667,8 +690,6 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
                 self.after(0, self._log, message, level if level != "info" else None)
 
             engine = SubtitleEngine(cfg, progress_cb=progress_cb)
-            # engine.run() chỉ nhận video_path — toàn bộ ngôn ngữ nguồn/đích,
-            # model, style, ... đã được gói sẵn trong EngineConfig (cfg) ở trên.
             result = engine.run(self.selected_file)
 
             if result.success:
@@ -678,7 +699,7 @@ class SubtitleAppUI(ctk.CTk if ctk is not None else tk.Tk):
                     self.after(0, self._log, f"Video hardsub: {result.video_path}", "ok")
             else:
                 self.after(0, self._set_progress, 0)
-                self.after(0, self._log, result.error or "Pipeline thất bại không rõ nguyên nhân.", "err")
+                self.after(0, self._log, result.error or "Quy trình thất bại không rõ nguyên nhân.", "err")
 
         except Exception as err:
             self.after(0, self._log, str(err), "err")

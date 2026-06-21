@@ -5,25 +5,23 @@ import logging
 import torch
 from typing import Optional, Callable
 
-# Import cấu hình
 from Core.config import EngineConfig, JobResult
-
-# Import các stage thực thi
 from Core.Stages.extract_stage import run_extract_vocals
 from Core.Stages.transcribe_stage import run_transcribe
 from Core.Stages.chunk_stage import semantic_chunking
 from Core.Stages.translate_stage import run_translate_and_review
 from Core.Stages.render_stage import run_render_hardsub
-
 from Modules.translator import LLMProcessor
+
 logger = logging.getLogger(__name__)
 
+# ProgressCallback: Kiểu dữ liệu hàm nội bộ dùng để phát tín hiệu tiến độ ra giao diện
 ProgressCallback = Optional[Callable[[str, str], None]]
 
 class ResourceGuard:
     """
-    Context manager đảm bảo dọn VRAM/RAM triệt để SAU MỖI TẦNG,
-    ngăn chặn lỗi Out of Memory khi chạy các file dài.
+    Trình quản lý không gian nhớ.
+    Giải quyết vấn đề: Tự động dọn dẹp RAM/VRAM rác sau mỗi giai đoạn xử lý để ngăn chặn lỗi tràn bộ nhớ (Out of Memory) khi làm việc với video dài.
     """
     def __enter__(self):
         return self
@@ -42,17 +40,23 @@ class ResourceGuard:
 
 class SubtitleEngine:
     """
-    Core Engine điều phối toàn bộ pipeline một cách tự động (Headless).
+    Bộ máy điều phối lõi. Quản lý toàn bộ luồng dữ liệu tự động mà không cần can thiệp thủ công.
     """
     def __init__(self, config: EngineConfig, progress_cb: ProgressCallback = None):
+        # cfg: Nắm giữ toàn bộ cấu hình thiết lập của phiên chạy
         self.cfg = config
+        # _progress_cb: Hàm tiếp nhận thông báo trạng thái để hiển thị lên thanh tiến trình
         self._progress_cb = progress_cb or (lambda msg, level="info": logger.info(msg))
 
     def _emit(self, message: str, level: str = "info") -> None:
+        """Phát sóng tín hiệu văn bản ra ngoài luồng (GUI)"""
         self._progress_cb(message, level)
 
     def _persist_glossary(self, new_entries: dict) -> None:
-        """Lưu trữ từ điển mới học được vào file json."""
+        """
+        Hàm xử lý: Ghi đè các từ vựng mới vào file cấu trúc JSON.
+        Giải quyết vấn đề: Giữ lại kiến thức ngôn ngữ hệ thống thu thập được cho những lần sử dụng sau.
+        """
         path = self.cfg.glossary_path
         current = {}
         if os.path.exists(path):
@@ -67,48 +71,41 @@ class SubtitleEngine:
 
     def run(self, video_path: str) -> JobResult:
         """
-        Entrypoint duy nhất. Nhận file đầu vào và chạy xuyên suốt quy trình.
+        Hàm xử lý cốt lõi: Điểm neo duy nhất để khởi động toàn bộ dây chuyền 6 bước.
+        Tham số: video_path (Đường dẫn tệp phương tiện nguồn).
+        Đầu ra: JobResult (Chứa thông tin tệp đích hoặc nguyên nhân lỗi).
         """
         try:
-            self._emit("Bắt đầu xử lý quy trình AI Subtitle...", "info")
+            self._emit("Bắt đầu xử lý quy trình...", "info")
+            # base_name: Tên tệp gốc dùng làm tiền tố tạo tệp mới
             base_name = os.path.splitext(os.path.basename(video_path))[0]
 
-            # ---------------------------------------------------------
-            # STAGE 1: Extract Vocals
-            # ---------------------------------------------------------
             self._emit("Bước 1/6: Đang trích xuất giọng nói...")
             with ResourceGuard():
+                # vocal_path: Đường dẫn trỏ tới tệp âm thanh đã lọc sạch tạp âm
                 vocal_path = run_extract_vocals(video_path, self.cfg.vocal_dir)
             if not vocal_path:
-                return JobResult(success=False, error="Demucs không trích xuất được vocal.")
+                return JobResult(success=False, error="Hệ thống không trích xuất được âm thanh nền.")
 
-            # ---------------------------------------------------------
-            # STAGE 2: Transcribe (WhisperX)
-            # ---------------------------------------------------------
-            self._emit("Bước 2/6: Đang nhận diện AI (WhisperX)...")
+            self._emit("Bước 2/6: Đang nhận diện văn bản...")
             with ResourceGuard():
+                # segments: Danh sách thời gian và chuỗi ký tự nhận diện được
                 segments = run_transcribe(vocal_path, self.cfg.model_size, self.cfg.src_lang_code)
             
             if not segments:
                 return JobResult(success=False, error="Không tìm thấy tiếng người trong audio.")
 
-            # ---------------------------------------------------------
-            # STAGE 3: Semantic Chunking
-            # ---------------------------------------------------------
             self._emit("Bước 3/6: Đang phân mảnh phụ đề theo ngữ nghĩa...")
+            # blocks: Tập hợp văn bản đã được gom dòng gọn gàng
             blocks = semantic_chunking(
                 segments, 
                 max_chars=self.cfg.max_chars_per_line, 
                 max_dur=self.cfg.max_duration_per_line
             )
 
-            # ---------------------------------------------------------
-            # STAGE 4 & 5: Auto Review, Translate & NMT
-            # ---------------------------------------------------------
             self._emit("Bước 4/6 & 5/6: Đang hiệu đính và dịch thuật...")
-            print("[DEBUG][ENGINE] cfg.src_lang_code =", self.cfg.src_lang_code)
-            print("[DEBUG][ENGINE] cfg.target_lang_code =", self.cfg.target_lang_code)
-
+            # final_blocks: Thành phẩm phụ đề đã phiên dịch hoàn chỉnh
+            # learned: Từ vựng đặc thù trích xuất được trong phiên làm việc
             final_blocks, learned = run_translate_and_review(
                 blocks=blocks,
                 provider=self.cfg.api_provider,
@@ -125,16 +122,13 @@ class SubtitleEngine:
             if learned:
                 self._persist_glossary(learned)
 
-            # Xuất file SRT
             os.makedirs(self.cfg.output_dir, exist_ok=True)
+            # srt_path: Đích lưu trữ cuối cùng của tệp văn bản phụ đề
             srt_path = os.path.join(self.cfg.output_dir, f"{base_name}_sub.srt")
-            # Tái sử dụng hàm export từ LLMProcessor (hoặc bạn có thể viết 1 hàm util riêng)
             LLMProcessor(self.cfg.api_provider, self.cfg.api_model_id, api_key=self.cfg.api_key).export_to_srt(final_blocks, srt_path)
 
-            # ---------------------------------------------------------
-            # STAGE 6: Hardsub
-            # ---------------------------------------------------------
-            self._emit("Bước 6/6: Đang render video...")
+            self._emit("Bước 6/6: Đang xuất video...")
+            # video_out: Đích lưu trữ của tệp video đã in cứng chữ
             video_out = run_render_hardsub(
                 video_path, srt_path, self.cfg.output_dir, self.cfg.ffmpeg_path, self.cfg.enable_hardsub
             )
@@ -145,6 +139,6 @@ class SubtitleEngine:
             )
 
         except Exception as err:
-            logger.exception("Pipeline thất bại")
+            logger.exception("Tiến trình thất bại")
             self._emit(f"LỖI HỆ THỐNG: {str(err)}", "err")
             return JobResult(success=False, error=str(err))

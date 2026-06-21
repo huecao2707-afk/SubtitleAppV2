@@ -8,65 +8,67 @@ logger = logging.getLogger(__name__)
 
 class AIEngine:
     def __init__(self, model_size: str = "small"):
+        # model_size: Kích thước của mô hình nhận diện giọng nói (VD: tiny, base, small)
         self.model_size = model_size
 
     def transcribe_audio(self, audio_path, language_code=None, initial_prompt=None):
-        # /=== ĐOẠN CODE TẠM ĐỂ SỬA VÀ CHECK DỮ LIỆU ===
-        print(f"DEBUG: Đang cố đọc file: {audio_path}")
-        
-        if not audio_path: 
-            print("DEBUG: Đường dẫn file là None!")
-            return []
-        if not os.path.exists(audio_path): 
-            print(f"DEBUG: File không tồn tại tại: {audio_path}")
+        """
+        Hàm xử lý: Chuyển đổi âm thanh thành văn bản (Speech-to-Text).
+        Giải quyết vấn đề: Trích xuất lời thoại từ file audio và căn chỉnh thời gian chuẩn xác.
+        - Tham số đầu vào:
+          + audio_path (str): Đường dẫn đến file âm thanh.
+          + language_code (str, optional): Mã ngôn ngữ ép kiểu nhận diện (VD: 'vi', 'en').
+          + initial_prompt (str, optional): Câu mồi để định hướng ngữ cảnh cho mô hình.
+        - Đầu ra:
+          + List[Dict]: Danh sách các đoạn hội thoại kèm timestamp (start, end, text).
+        """
+        if not audio_path or not os.path.exists(audio_path): 
             return []
             
-        # Kiểm tra dung lượng file (Phải lớn hơn 100 bytes mới là file thật)
         if os.path.getsize(audio_path) < 100:
-            print(f"DEBUG: File bị hỏng (dung lượng quá nhỏ): {os.path.getsize(audio_path)} bytes")
             return []
-        # ============================================/
         
+        # device: Cờ xác định phần cứng sử dụng, ưu tiên card đồ họa ('cuda') hoặc CPU ('cpu')
         device = "cuda" if torch.cuda.is_available() else "cpu"
+        # compute_type: Định dạng tính toán tối ưu bộ nhớ (float16 cho GPU, int8 cho CPU)
         compute_type = "float16" if device == "cuda" else "int8"
+        # model: Biến lưu trữ mô hình nền tảng WhisperX
         model = None
+        # model_a: Biến lưu trữ mô hình đồng bộ hóa (alignment) thời gian cho từng từ
         model_a = None
 
         try:
             with torch.no_grad():
-                # 1. Hạ VAD xuống mức tiêu chuẩn để không bị nuốt mất thời lượng
+                # vad_options: Ngưỡng tham số cắt dải âm (Voice Activity Detection) để lọc khoảng lặng
                 vad_options = {"vad_onset": 0.500, "vad_offset": 0.363}
                 model = whisperx.load_model(self.model_size, device=device, compute_type=compute_type, vad_options=vad_options)
                 
-                # 2. TẢI FILE ÂM THANH LÊN BỘ NHỚ (Ép chuẩn 16000Hz để fix lỗi thời gian)
+                # audio_array: Mảng ma trận số hóa của file âm thanh với tần số lấy mẫu chuẩn
                 audio_array = whisperx.load_audio(audio_path)
-                
-                transcribe_kwargs = {
-                    "batch_size": 8,
-                }
+                # transcribe_kwargs: Cấu hình bổ sung nạp vào lệnh dịch
+                transcribe_kwargs = {"batch_size": 8}
                 
                 if language_code:
                     transcribe_kwargs["language"] = language_code
                 if initial_prompt:
                     transcribe_kwargs["initial_prompt"] = initial_prompt
 
-                # 3. Truyền audio_array thay vì audio_path
+                # result: Kết quả nhận diện thô từ mô hình trả về
                 result = model.transcribe(audio_array, **transcribe_kwargs)
-                
+                # detected_language: Ngôn ngữ thực tế đã được phát hiện trong file audio
                 detected_language = language_code or result.get("language")
-                if not detected_language: raise RuntimeError("Không nhận diện được ngôn ngữ.")
-
-                model_a, metadata = whisperx.load_align_model(language_code=detected_language, device=device)
                 
-                # 4. TRUYỀN audio_array VÀO HÀM ALIGN
+                if not detected_language: 
+                    raise RuntimeError("Không nhận diện được ngôn ngữ.")
+
+                # metadata: Thông tin cấu trúc từ vựng chuyên biệt dùng cho việc căn lề thời gian
+                model_a, metadata = whisperx.load_align_model(language_code=detected_language, device=device)
                 result = whisperx.align(result["segments"], model_a, metadata, audio_array, device, return_char_alignments=False)
                 
                 return result.get("segments", [])
         finally:
-            # /=== ĐOẠN CODE TẠM ĐỂ SỬA (FIX LỖI LOCAL VARIABLE) ===
             if 'model' in locals() and model is not None: del model
             if 'model_a' in locals() and model_a is not None: del model_a
-            # ====================================================/
             
             gc.collect()
             if device == "cuda":
@@ -74,4 +76,4 @@ class AIEngine:
                     torch.cuda.synchronize()
                     torch.cuda.empty_cache()
                 except Exception as e:
-                    logger.warning(f"Không thể dọn dẹp GPU sạch sẽ: {e}")
+                    logger.warning(f"Lỗi dọn dẹp bộ nhớ: {e}")
